@@ -8,6 +8,7 @@ $env:GIT_COMMITTER_NAME = 'Fixture'; $env:GIT_COMMITTER_EMAIL = 'fixture@example
 function G([string[]]$a) { $ErrorActionPreference = 'Continue'; $r = @(& git @a 2>&1); if ($LASTEXITCODE) { throw ("git $($a -join ' ') failed: " + ($r -join "`n")) }; return $r }
 function Assert($condition, $message) { if (-not $condition) { throw $message } }
 function Case($name) {
+    Write-Host "Fixture: $name"
     $script:case = Join-Path $root $name; $script:v = Join-Path $case 'vault'; $script:r = Join-Path $case 'remote.git'
     $null = New-Item -ItemType Directory -Path (Join-Path $v '.obsidian') -Force
     $null = G @('init', '--bare', '-q', $r)
@@ -21,7 +22,7 @@ function Run([string[]]$a, [bool]$success = $true) {
     $launcher = Join-Path $case 'invoke.ps1'
     [IO.File]::WriteAllText($launcher, @'
 $params = @{ VaultPath = $env:SYNC_VAULT; RemoteUrl = $env:SYNC_REMOTE }
-$arguments = @(ConvertFrom-Json $env:SYNC_ARGUMENTS)
+[string[]]$arguments = ConvertFrom-Json $env:SYNC_ARGUMENTS
 for ($i = 0; $i -lt $arguments.Count; $i++) {
     $key = $arguments[$i].TrimStart('-')
     if ($key -eq 'DryRun') { $params[$key] = $true } else { $i++; $params[$key] = $arguments[$i] }
