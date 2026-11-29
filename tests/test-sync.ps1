@@ -5,7 +5,7 @@ $root = Join-Path ([IO.Path]::GetTempPath()) "sync-test-$([Guid]::NewGuid())"
 $env:GIT_CONFIG_NOSYSTEM = '1'; $env:GIT_CONFIG_GLOBAL = Join-Path $root 'empty-config'
 $env:GIT_AUTHOR_NAME = 'Fixture'; $env:GIT_AUTHOR_EMAIL = 'fixture@example.test'
 $env:GIT_COMMITTER_NAME = 'Fixture'; $env:GIT_COMMITTER_EMAIL = 'fixture@example.test'
-function G([string[]]$a) { $ErrorActionPreference = 'Continue'; $r = @(& git @a 2>&1); if ($LASTEXITCODE) { throw ($r -join "`n") }; return $r }
+function G([string[]]$a) { $ErrorActionPreference = 'Continue'; $r = @(& git @a 2>&1); if ($LASTEXITCODE) { throw ("git $($a -join ' ') failed: " + ($r -join "`n")) }; return $r }
 function Assert($condition, $message) { if (-not $condition) { throw $message } }
 function Case($name) {
     $script:case = Join-Path $root $name; $script:v = Join-Path $case 'vault'; $script:r = Join-Path $case 'remote.git'
@@ -28,6 +28,7 @@ for ($i = 0; $i -lt $arguments.Count; $i++) {
 }
 $before = (Get-Location).Path
 & $env:SYNC_SCRIPT @params
+if (-not $?) { exit 1 }
 if ((Get-Location).Path -ne $before) { throw 'Caller location was not restored' }
 '@, (New-Object Text.UTF8Encoding($false)))
     $output = @(& $engine -NoProfile -ExecutionPolicy Bypass -File $launcher 2>&1)

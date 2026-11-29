@@ -29,7 +29,7 @@ function Has-Staged {
     throw 'Cannot inspect Git index'
 }
 try {
-    $gitCommand = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue
+    $gitCommand = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $gitCommand) { throw 'Git for Windows is required' }
     $gitExe = $gitCommand.Source
     if (-not (Test-Path -LiteralPath $VaultPath -PathType Container)) { throw 'Vault directory not found' }
