@@ -11,6 +11,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $previousLocation = Get-Location
 $oldLocks = $env:GIT_OPTIONAL_LOCKS
+$oldConsoleEncoding = [Console]::OutputEncoding
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
 $env:GIT_OPTIONAL_LOCKS = '0'
 function Invoke-Git([string[]]$Arguments) {
     # Windows PowerShell 5.1 represents native stderr as ErrorRecord even on exit 0.
@@ -69,8 +71,16 @@ try {
                 $part = if ($part) { Join-Path $part $segment } else { $segment }
                 if ((Get-Item -Force -LiteralPath $part).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Directory link in selected path: $part" }
             }
-            foreach ($item in @(Get-ChildItem -Force -Recurse -LiteralPath $folder)) {
-                if ($item.PSIsContainer -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Directory link inside selected scope: $($item.FullName)" }
+            $pending = @((Get-Item -LiteralPath $folder).FullName)
+            while ($pending.Count -gt 0) {
+                $directory = $pending[0]
+                $pending = @($pending | Select-Object -Skip 1)
+                foreach ($item in @(Get-ChildItem -Force -LiteralPath $directory)) {
+                    if ($item.PSIsContainer) {
+                        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Directory link inside selected scope: $($item.FullName)" }
+                        $pending += $item.FullName
+                    }
+                }
             }
         }
     }
@@ -148,4 +158,5 @@ try {
 } finally {
     Set-Location -LiteralPath $previousLocation.Path
     $env:GIT_OPTIONAL_LOCKS = $oldLocks
+    [Console]::OutputEncoding = $oldConsoleEncoding
 }
