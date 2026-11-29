@@ -41,7 +41,7 @@ try {
     $ErrorActionPreference = 'Continue'
     $top = @(& $gitExe rev-parse --show-toplevel 2>$null)
     $exists = $LASTEXITCODE -eq 0
-    $ErrorActionPreference = 'Stop' 
+    $ErrorActionPreference = 'Stop'
     if ($exists) {
         if ([IO.Path]::GetFullPath(($top -join '')) -ne $VaultPath) { throw 'Vault is inside a parent repository; select the actual Git root' }
         $current = Get-GitText @('symbolic-ref', '--quiet', '--short', 'HEAD')
@@ -56,7 +56,7 @@ try {
         if (Test-Path -LiteralPath '.git') { throw 'Invalid Git metadata in vault' }
         if (-not $Branch) { $Branch = 'main' }
     }
-    $syncAll = -not $PSBoundParameters.ContainsKey('IncludeFolders')
+    $syncAll = [string]::IsNullOrWhiteSpace($IncludeFolders)
     $folders = @()
     if (-not $syncAll) {
         $folders = @($IncludeFolders -split ',')

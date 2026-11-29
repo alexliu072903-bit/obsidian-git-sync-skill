@@ -26,6 +26,11 @@ try {
     Set-Content (Join-Path $v 'token.secret') secret; Set-Content (Join-Path $v '.obsidian/config.json') private
     $null = Run @(); Assert (((G @('-C', $v, 'ls-files')) -join '|') -eq '.gitignore|n.md') 'Excluded file committed'
     $null = Run @(); Assert ((G @('-C', $v, 'rev-list', '--count', 'HEAD')) -eq '1') 'Repeated run added commit'
+    $null = Run @('-IncludeFolders', '')
+    $null = Run @('-IncludeFolders', '   ')
+    Case comma
+    $null = Run @('-IncludeFolders', 'a,') $false
+    Assert (-not (Test-Path (Join-Path $v '.gitignore'))) 'Comma empty item wrote ignore'
     Case selected
     $null = New-Item -ItemType Directory -Path (Join-Path $v 'Research Notes/Week 1') -Force
     Set-Content (Join-Path $v 'Research Notes/Week 1/n.md') note; Set-Content (Join-Path $v 'private.md') secret

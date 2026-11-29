@@ -41,4 +41,4 @@ PY_SNAPSHOT
 snapshot >"$CASE/before"; run --all --dry-run; snapshot >"$CASE/after"; cmp "$CASE/before" "$CASE/after"
 new_case siblings; mkdir -p "$V/a/x" "$V/a/y"; echo x >"$V/a/x/n.md"; echo y >"$V/a/y/n.md"; echo no >"$V/a/no.md"
 run --include 'a/x,a/y'; test "$(git -C "$V" ls-files)" = $'.gitignore\na/x/n.md\na/y/n.md'
-echo 'Bash sync fixtures passed (16 isolated cases)' 
+echo 'Bash sync fixtures passed (16 isolated cases)'
