@@ -1,4 +1,4 @@
-# Safe scoped Obsidian sync. PowerShell 7+ / Git for Windows.
+# Safe scoped Obsidian sync. Windows PowerShell 5.1+ / Git for Windows.
 param(
     [Parameter(Mandatory)][string]$VaultPath,
     [Parameter(Mandatory)][string]$RemoteUrl,
@@ -13,6 +13,8 @@ $previousLocation = Get-Location
 $oldLocks = $env:GIT_OPTIONAL_LOCKS
 $env:GIT_OPTIONAL_LOCKS = '0'
 function Git([string[]]$Arguments) {
+    # Windows PowerShell 5.1 represents native stderr as ErrorRecord even on exit 0.
+    $ErrorActionPreference = 'Continue'
     $result = @(& git @Arguments 2>&1)
     if ($LASTEXITCODE -ne 0) { throw "git $($Arguments -join ' ') failed (exit $LASTEXITCODE): $($result -join "`n")" }
     return $result
@@ -34,8 +36,10 @@ try {
         if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw '.gitignore must be an ordinary file' }
     }
     if ($Branch) { $null = Git @('check-ref-format', '--branch', $Branch) }
+    $ErrorActionPreference = 'Continue'
     $top = @(& git rev-parse --show-toplevel 2>$null)
     $exists = $LASTEXITCODE -eq 0
+    $ErrorActionPreference = 'Stop' 
     if ($exists) {
         if ([IO.Path]::GetFullPath(($top -join '')) -ne $VaultPath) { throw 'Vault is inside a parent repository; select the actual Git root' }
         $current = GitText @('symbolic-ref', '--quiet', '--short', 'HEAD')
@@ -84,7 +88,7 @@ try {
         return $true
     }
     if ($exists) {
-        $null = & git rev-parse --verify HEAD 2>$null
+        $null = & git rev-parse --verify --quiet HEAD 2>$null
         if ($LASTEXITCODE -eq 0) {
             foreach ($commit in @(Git @('rev-list', 'HEAD'))) {
                 foreach ($path in ((GitText @('ls-tree', '-r', '--name-only', '-z', "$commit")) -split "`0")) {
