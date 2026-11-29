@@ -1,5 +1,7 @@
 # Obsidian Git Sync
 
+![Folders, notes and a remote repository connected by a narrow bridge](docs/assets/cover.webp)
+
 **English | [中文](README.zh-CN.md)**
 
 A skill that syncs your Obsidian vault to GitHub from one sentence to your agent. You decide first which folders may leave your machine.
@@ -21,7 +23,7 @@ The agent asks for three things: the vault path, the URL of an empty GitHub repo
 | Mode | What it does | Use it when |
 | --- | --- | --- |
 | Full vault | Syncs every note. Obsidian internals and OS files are ignored | You want a complete private backup |
-| Selected folders | Ignores the whole vault, then opens only the folders you name (an allowlist) | You want to control exactly what leaves your machine |
+| Selected folders | Stages only named folders; managed ignore rules keep other folders excluded | You want to control exactly what leaves your machine |
 
 In both modes `.obsidian` settings are not included by default.
 
@@ -77,16 +79,20 @@ Windows, full vault:
 | `--remote` | `-RemoteUrl` | GitHub remote URL (required) |
 | `--all` | leave `-IncludeFolders` empty | Sync the whole vault |
 | `--include A,B` | `-IncludeFolders "A,B"` | Sync only these folders. Cannot be combined with `--all` |
-| `--branch` | `-Branch` | Branch name, default `main` |
+| `--branch` | `-Branch` | New repo: `main` unless explicit. Existing repo: preserve current branch; conflicting explicit name is refused |
 | `--message` | `-CommitMessage` | Commit message |
 | `--dry-run` | `-DryRun` | Show what would change without changing anything |
 
 ## Safety defaults
 
-- Before it replaces a `.gitignore`, the script saves a timestamped backup.
-- In selected-folder mode it never runs `git add .`; it adds the folders you named.
-- If the vault is already a git repository, its history is kept.
-- Use an empty remote. A remote that already has commits needs you to merge histories yourself.
+- Read-only preflight comes before the plan. `--dry-run` / `-DryRun` changes no files, index, refs or remotes.
+- The vault must be its own Git root (worktree `.git` files supported), never a child of a parent repo. Pre-staged input, detached HEAD, a foreign origin or an explicit branch conflict is refused before the first write.
+- Both modes exclude the entire `.obsidian/`, `.trash/` and OS files. Tracked or reachable excluded files cause refusal: ignore rules cannot remove history. Files and history are never deleted or rewritten.
+- Selected mode checks **every tree reachable from the pushed branch**, including outsiders deleted at HEAD. Resolve history manually or choose a separate repository; changing ignore rules does not clean history.
+- User `.gitignore` rules remain after the managed block, preserving rules such as `*.secret`. Ignore backups stay inside Git metadata. Only selected directories plus `.gitignore` are staged, and the actual staged set is checked before commit.
+- Spaces and nested directories such as `Research Notes/Week 1` are supported. Empty entries, traversal, wildcard paths and directory links are refused. Commas separate paths; names containing commas are unsupported.
+- Success requires push exit 0. Failed pushes keep the local commit for retry; no automatic history rollback. Other failures after the first write may retain this run's staging/configuration; inspect Git status after the error.
+- Selected ignore rules help later use, but automatic plugins have their own staging behavior. Check their scope and reachable history before enabling automation.
 
 ## Automatic sync after the first push
 
@@ -97,9 +103,9 @@ In Obsidian open Settings, then Git, then Automatic:
 | Auto commit-and-sync interval (minutes) | `30` |
 | Auto pull interval (minutes) | `30` |
 
-## Not tested
+## Validation
 
-`scripts/setup.sh` is a bash script and may run on Linux, but it has only been used on macOS.
+`bash tests/test-sync.sh` uses real Git, temporary vaults and local bare remotes. Windows runs `pwsh -File tests/test-sync.ps1` for native Git exit codes and paths. CI defines macOS and Windows jobs; local macOS success does not establish Windows success. No real GitHub, user vault or automatic plugin is exercised. Linux is not officially supported.
 
 ## License
 

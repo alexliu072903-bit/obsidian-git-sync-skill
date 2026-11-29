@@ -117,48 +117,16 @@ Open Obsidian → Settings → Git → Automatic:
 
 ---
 
-## .gitignore shape
+## Safety and recovery contract
 
-**Full vault mode** — excludes only Obsidian internals and OS files:
-```gitignore
-.obsidian/workspace
-.obsidian/workspace.json
-.obsidian/workspace-mobile.json
-.obsidian/cache
-.trash/
-.DS_Store
-Thumbs.db
-```
+Run a dry run first using the same requested mode. Treat only push exit 0 as synchronization success; a local commit alone does not establish backup.
 
-**Selected folders mode** — allowlist (e.g. `--include "SKILL,daily"`):
-```gitignore
-*
-!.gitignore
-!SKILL/
-!SKILL/**
-!daily/
-!daily/**
-```
+The scripts preserve existing branch/refs and origin. New repos default to main; an explicit branch conflicting with the current branch is refused. Worktree Git metadata is supported. Parent repositories, detached HEAD, pre-staged changes, unsafe selected paths and unexpected origins are refused before the first write.
 
----
+Both modes exclude the whole `.obsidian/`, `.trash/` and system files. Existing tracked/reachable excluded paths cause refusal. Selected mode audits all reachable history on the pushed branch, including outsiders later deleted; never claim a new ignore rule cleans history. Do not rewrite history or create an export automatically. Ask the user to resolve the conflict or explicitly authorize a separate repository.
 
-## Safety rules
+Managed ignore patterns are placed before preserved user rules. Backups live in Git metadata. Selected mode stages only literal selected directories and `.gitignore`, then verifies the actual staged set. Spaces and nested folders work; commas separate entries. Directory links, traversal and wildcard names are unsupported.
 
-- Never run `git add .` in selected-folder mode (use explicit folder paths).
-- Never overwrite an existing `.gitignore` without creating a timestamped backup.
-- Do not include `.obsidian` by default in either mode.
-- If the vault is already a git repo, preserve existing history.
-- Confirm the sync mode with the user before running (full vault vs. selected folders).
+Push failure retains the local commit: resolve the remote problem, then retry `git push -u origin <current-branch>`. Other errors after mutation may leave this run's index/config changes; inspect `git status` and report the failed stage. Do not reset user data automatically.
 
----
-
-## Error handling
-
-| Error | Fix |
-|---|---|
-| `not a git repository` | Script wasn't run yet, or wrong vault path |
-| `remote: Repository not found` | Wrong URL or no GitHub access |
-| Authentication prompt | Use GitHub username + Personal Access Token (not password) |
-| Folder not found | Check folder name or remove it from `--include` |
-| Existing `.gitignore` | Script backs it up automatically |
-| Repo already has commits | Use an empty repo, or explicitly merge histories |
+The auto-sync plugin is optional and has independent staging behavior. Explain scope/history implications before suggesting it; this script never configures auto-sync. Review the platform CI result before claiming Windows verification.
