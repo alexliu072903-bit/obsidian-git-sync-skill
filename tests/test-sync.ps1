@@ -15,7 +15,22 @@ function Case($name) {
 function Run([string[]]$a, [bool]$success = $true) {
     $ErrorActionPreference = 'Continue'
     $engine = (Get-Process -Id $PID).Path
-    $output = @(& $engine -NoProfile -File $script -VaultPath $v -RemoteUrl $r @a 2>&1)
+    # Parameter splatting in a child script preserves empty strings on Windows PowerShell 5.1.
+    $env:SYNC_SCRIPT = $script; $env:SYNC_VAULT = $v; $env:SYNC_REMOTE = $r
+    $env:SYNC_ARGUMENTS = ConvertTo-Json -InputObject @($a) -Compress
+    $launcher = Join-Path $case 'invoke.ps1'
+    [IO.File]::WriteAllText($launcher, @'
+$params = @{ VaultPath = $env:SYNC_VAULT; RemoteUrl = $env:SYNC_REMOTE }
+$arguments = @(ConvertFrom-Json $env:SYNC_ARGUMENTS)
+for ($i = 0; $i -lt $arguments.Count; $i++) {
+    $key = $arguments[$i].TrimStart('-')
+    if ($key -eq 'DryRun') { $params[$key] = $true } else { $i++; $params[$key] = $arguments[$i] }
+}
+$before = (Get-Location).Path
+& $env:SYNC_SCRIPT @params
+if ((Get-Location).Path -ne $before) { throw 'Caller location was not restored' }
+'@, (New-Object Text.UTF8Encoding($false)))
+    $output = @(& $engine -NoProfile -ExecutionPolicy Bypass -File $launcher 2>&1)
     $code = $LASTEXITCODE
     Assert (($code -eq 0) -eq $success) "Unexpected exit $code`: $($output -join "`n")"
     return ($output -join "`n")
@@ -36,6 +51,14 @@ try {
     Set-Content (Join-Path $v 'Research Notes/Week 1/n.md') note; Set-Content (Join-Path $v 'private.md') secret
     $null = Run @('-IncludeFolders', 'Research Notes/Week 1')
     Assert (((G @('-C', $v, 'ls-files')) -join '|') -eq '.gitignore|Research Notes/Week 1/n.md') 'Nested path scope failed'
+    Case unicode
+    $folder = "Research Notes/$([char]0x7b14)$([char]0x8bb0)"
+    $null = New-Item -ItemType Directory -Path (Join-Path $v $folder) -Force
+    Set-Content -LiteralPath (Join-Path $v "$folder/n.md") note
+    $null = Run @('-IncludeFolders', $folder)
+    $bytes = [IO.File]::ReadAllBytes((Join-Path $v '.gitignore'))
+    Assert (-not ($bytes[0] -eq 239 -and $bytes[1] -eq 187 -and $bytes[2] -eq 191)) 'Unexpected ignore BOM'
+    $null = G @('-C', $v, 'cat-file', '-e', "HEAD:$folder/n.md")
     Case staged
     $null = G @('-C', $v, 'init', '-q'); Set-Content (Join-Path $v 'private.md') secret; $null = G @('-C', $v, 'add', '.')
     $before = G @('-C', $v, 'write-tree'); $null = Run @() $false
