@@ -1,150 +1,145 @@
-# Obsidian vault → GitHub sync (Windows)
-# Supports two modes:
-#   -IncludeFolders ""          sync the entire vault (default)
-#   -IncludeFolders "F1,F2"     sync only specified folders (allowlist)
+# Safe scoped Obsidian sync. PowerShell 7+ / Git for Windows.
 param(
     [Parameter(Mandatory)][string]$VaultPath,
     [Parameter(Mandatory)][string]$RemoteUrl,
-    [string]$IncludeFolders = "",
-    [string]$Branch = "main",
-    [string]$CommitMessage = "sync: update Obsidian notes",
+    [string]$IncludeFolders = '',
+    [string]$Branch = '',
+    [string]$CommitMessage = 'sync: update Obsidian notes',
     [switch]$DryRun
 )
-
 Set-StrictMode -Version Latest
-$ErrorActionPreference = "Stop"
-
-$SyncAll = [string]::IsNullOrWhiteSpace($IncludeFolders)
-
-# ── Validate ─────────────────────────────────────────────────────────────────
-if (-not (Test-Path $VaultPath)) {
-    Write-Error "Vault path not found: $VaultPath"
-    exit 1
+$ErrorActionPreference = 'Stop'
+$previousLocation = Get-Location
+$oldLocks = $env:GIT_OPTIONAL_LOCKS
+$env:GIT_OPTIONAL_LOCKS = '0'
+function Git([string[]]$Arguments) {
+    $result = @(& git @Arguments 2>&1)
+    if ($LASTEXITCODE -ne 0) { throw "git $($Arguments -join ' ') failed (exit $LASTEXITCODE): $($result -join "`n")" }
+    return $result
 }
-
-Set-Location $VaultPath
-Write-Host "Working in: $VaultPath"
-
-if ($SyncAll) {
-    Write-Host "Mode: full vault"
-} else {
-    Write-Host "Mode: selected folders → $IncludeFolders"
+function GitText([string[]]$Arguments) { return ((Git $Arguments) -join "`n") }
+function Has-Staged {
+    & git diff --cached --quiet
+    if ($LASTEXITCODE -eq 0) { return $false }
+    if ($LASTEXITCODE -eq 1) { return $true }
+    throw 'Cannot inspect Git index'
 }
-
-# ── Validate selected folders ────────────────────────────────────────────────
-if (-not $SyncAll) {
-    $folders = $IncludeFolders -split "," | ForEach-Object { $_.Trim() }
-    foreach ($folder in $folders) {
-        if (-not (Test-Path $folder)) {
-            Write-Error "Folder not found in vault: $folder"
-            exit 1
+try {
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'Git is required' }
+    if (-not (Test-Path -LiteralPath $VaultPath -PathType Container)) { throw 'Vault directory not found' }
+    $VaultPath = (Resolve-Path -LiteralPath $VaultPath).ProviderPath.TrimEnd([IO.Path]::DirectorySeparatorChar)
+    Set-Location -LiteralPath $VaultPath
+    if (Test-Path -LiteralPath '.gitignore') {
+        $item = Get-Item -Force -LiteralPath '.gitignore'
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw '.gitignore must be an ordinary file' }
+    }
+    if ($Branch) { $null = Git @('check-ref-format', '--branch', $Branch) }
+    $top = @(& git rev-parse --show-toplevel 2>$null)
+    $exists = $LASTEXITCODE -eq 0
+    if ($exists) {
+        if ([IO.Path]::GetFullPath(($top -join '')) -ne $VaultPath) { throw 'Vault is inside a parent repository; select the actual Git root' }
+        $current = GitText @('symbolic-ref', '--quiet', '--short', 'HEAD')
+        if ($Branch -and $Branch -cne $current) { throw 'Explicit branch conflicts with current branch; no refs changed' }
+        $Branch = $current
+        if (Has-Staged) { throw 'Pre-staged changes found; commit or unstage them yourself' }
+        $remotes = @(Git @('remote'))
+        if ($remotes -contains 'origin') {
+            if ((GitText @('remote', 'get-url', '--all', 'origin')) -cne $RemoteUrl -or (GitText @('remote', 'get-url', '--push', '--all', 'origin')) -cne $RemoteUrl) { throw 'Existing origin differs from RemoteUrl; no remote changed' }
         }
+    } else {
+        if (Test-Path -LiteralPath '.git') { throw 'Invalid Git metadata in vault' }
+        if (-not $Branch) { $Branch = 'main' }
     }
-}
-
-# ── Build .gitignore content ─────────────────────────────────────────────────
-function Get-GitignoreContent {
-    if ($SyncAll) {
-        return @"
-# Obsidian workspace state (machine-specific)
-.obsidian/workspace
-.obsidian/workspace.json
-.obsidian/workspace-mobile.json
-.obsidian/cache
-
-# Obsidian trash
-.trash/
-
-# OS files
-.DS_Store
-Thumbs.db
-"@
-    }
-    else {
-        $lines = @("*", "!.gitignore")
-        $folders = $IncludeFolders -split "," | ForEach-Object { $_.Trim() }
+    $syncAll = -not $PSBoundParameters.ContainsKey('IncludeFolders')
+    $folders = @()
+    if (-not $syncAll) {
+        $folders = @($IncludeFolders -split ',')
         foreach ($folder in $folders) {
-            $lines += "!${folder}/"
-            $lines += "!${folder}/**"
+            if (-not $folder -or $folder -match '(^[\\/]|[\\:*?\[\]!#\r\n]|(^|/)\.\.?(/|$)|//)' -or $folder.EndsWith('/')) { throw "Unsafe selected path: $folder" }
+            if (-not (Test-Path -LiteralPath $folder -PathType Container)) { throw "Directory not found: $folder" }
+            # Refuse directory reparse points in the path or subtree, rather than following them.
+            $part = ''
+            foreach ($segment in ($folder -split '/')) {
+                $part = if ($part) { Join-Path $part $segment } else { $segment }
+                if ((Get-Item -Force -LiteralPath $part).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Directory link in selected path: $part" }
+            }
+            foreach ($item in @(Get-ChildItem -Force -Recurse -LiteralPath $folder)) {
+                if ($item.PSIsContainer -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Directory link inside selected scope: $($item.FullName)" }
+            }
         }
-        return ($lines -join "`n")
     }
-}
-
-$newGitignore = Get-GitignoreContent
-
-# ── Dry run ──────────────────────────────────────────────────────────────────
-if ($DryRun) {
-    Write-Host ""
-    Write-Host "[dry-run] .gitignore would be written as:"
-    Write-Host "---"
-    Write-Host $newGitignore
-    Write-Host "---"
-    Write-Host "[dry-run] No changes made."
-    exit 0
-}
-
-# ── Backup existing .gitignore ───────────────────────────────────────────────
-if (Test-Path ".gitignore") {
-    $backup = ".gitignore.bak.$(Get-Date -Format 'yyyyMMddHHmmss')"
-    Copy-Item ".gitignore" $backup
-    Write-Host "Backed up .gitignore → $backup"
-}
-
-$newGitignore | Out-File -FilePath ".gitignore" -Encoding utf8
-Write-Host ".gitignore written."
-
-# ── Git init ─────────────────────────────────────────────────────────────────
-if (-not (Test-Path ".git")) {
-    git init
-    Write-Host "Git repository initialized."
-} else {
-    Write-Host "Git repository already exists."
-}
-
-# ── Configure remote ─────────────────────────────────────────────────────────
-$remotes = git remote 2>$null
-if ($remotes -contains "origin") {
-    git remote set-url origin $RemoteUrl
-    Write-Host "Remote 'origin' updated."
-} else {
-    git remote add origin $RemoteUrl
-    Write-Host "Remote 'origin' set."
-}
-
-# ── Stage files ──────────────────────────────────────────────────────────────
-git add .gitignore
-
-if ($SyncAll) {
-    git add -A
-} else {
-    $folders = $IncludeFolders -split "," | ForEach-Object { $_.Trim() }
-    foreach ($folder in $folders) {
-        git add "$folder/"
+    function Test-Allowed([string]$Path) {
+        if ($Path -ceq '.gitignore') { return $true }
+        if ($Path -cmatch '(^|/)(\.obsidian|\.trash|\.DS_Store|Thumbs\.db|\.gitignore\.bak\.[^/]*)(/|$)') { return $false }
+        if (-not $syncAll) {
+            $matched = $false
+            foreach ($folder in $folders) { if ($Path.StartsWith("$folder/", [StringComparison]::Ordinal)) { $matched = $true } }
+            if (-not $matched) { return $false }
+        }
+        if ($exists) {
+            & git check-ignore --no-index -q -- $Path
+            if ($LASTEXITCODE -eq 0) { return $false }
+            if ($LASTEXITCODE -ne 1) { throw 'Cannot inspect ignore rules' }
+        }
+        return $true
     }
+    if ($exists) {
+        $null = & git rev-parse --verify HEAD 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            foreach ($commit in @(Git @('rev-list', 'HEAD'))) {
+                foreach ($path in ((GitText @('ls-tree', '-r', '--name-only', '-z', "$commit")) -split "`0")) {
+                    if ($path -and -not (Test-Allowed $path)) { throw "Reachable history contains excluded path: $path. Resolve scope/history manually; nothing changed" }
+                }
+            }
+        }
+    }
+    $begin = '# BEGIN obsidian-git-sync managed scope'
+    $end = '# END obsidian-git-sync managed scope'
+    $userLines = @()
+    if (Test-Path -LiteralPath '.gitignore') {
+        $inside = $false; $seen = $false
+        foreach ($line in [IO.File]::ReadAllLines((Join-Path $VaultPath '.gitignore'))) {
+            if ($line -ceq $begin) { if ($inside -or $seen) { throw 'Malformed managed ignore block' }; $inside = $true; $seen = $true; continue }
+            if ($line -ceq $end) { if (-not $inside) { throw 'Malformed managed ignore block' }; $inside = $false; continue }
+            if (-not $inside) { $userLines += $line }
+        }
+        if ($inside) { throw 'Malformed managed ignore block' }
+    }
+    $lines = @($begin)
+    if (-not $syncAll) {
+        $lines += @('/*', '!/.gitignore')
+        $parents = @()
+        foreach ($folder in $folders) {
+            $parent = $folder
+            while ($parent.Contains('/')) { $parent = $parent.Substring(0, $parent.LastIndexOf('/')); $parents += $parent }
+        }
+        foreach ($parent in @($parents | Sort-Object @{Expression={($_ -split '/').Count}}, @{Expression={$_}} -Unique)) { $lines += @("!/$parent/", "/$parent/*") }
+        foreach ($folder in $folders) { $lines += @("!/$folder/", "!/$folder/**") }
+    }
+    $lines += @('.obsidian/', '.trash/', '.DS_Store', 'Thumbs.db', '.gitignore.bak.*', $end)
+    $lines += $userLines
+    $candidate = ($lines -join "`n") + "`n"
+    Write-Host "Vault: $VaultPath`nBranch: $Branch`nRemote: $RemoteUrl"
+    Write-Host "Mode: $(if ($syncAll) { 'full vault' } else { "selected: $IncludeFolders" })`nManaged .gitignore candidate:`n$candidate"
+    if ($DryRun) { Write-Host '[dry-run] Preflight passed. No files, index, refs or remotes changed.'; return }
+    if (-not $exists) { $null = Git @('init', '-b', $Branch) }
+    if (Has-Staged) { throw 'Index changed during preflight; no files staged by this run' }
+    if (@(Git @('remote')) -notcontains 'origin') { $null = Git @('remote', 'add', 'origin', $RemoteUrl) }
+    $gitDir = GitText @('rev-parse', '--absolute-git-dir')
+    if (Test-Path -LiteralPath '.gitignore') { Copy-Item -LiteralPath '.gitignore' -Destination (Join-Path $gitDir "obsidian-gitignore.backup.$([Guid]::NewGuid())") }
+    [IO.File]::WriteAllText((Join-Path $VaultPath '.gitignore'), $candidate, [Text.UTF8Encoding]::new($false))
+    $null = Git @('add', '--', '.gitignore')
+    if ($syncAll) { $null = Git @('add', '-A', '--', '.') } else { foreach ($folder in $folders) { $null = Git @('add', '-A', '--', ":(literal)$folder") } }
+    foreach ($path in ((GitText @('diff', '--cached', '--name-only', '--no-renames', '-z')) -split "`0")) {
+        if ($path -and -not (Test-Allowed $path)) { throw "Unexpected staged path: $path. No commit/push made; inspect the index manually" }
+    }
+    if (Has-Staged) { $null = Git @('commit', '-m', $CommitMessage) } else { Write-Host 'Nothing new to commit.' }
+    try { $null = Git @('push', '-u', 'origin', $Branch) } catch { throw "Push failed. Local files and commit retained. Resolve the remote issue, then retry git push -u origin $Branch. $_" }
+    Write-Host 'Done! Vault scope pushed successfully.'
+} catch {
+    Write-Error $_ -ErrorAction Continue
+    exit 1
+} finally {
+    Set-Location -LiteralPath $previousLocation.Path
+    $env:GIT_OPTIONAL_LOCKS = $oldLocks
 }
-
-# ── Commit ───────────────────────────────────────────────────────────────────
-$status = git status --porcelain
-if ($status) {
-    git commit -m $CommitMessage
-    Write-Host "Commit created."
-} else {
-    Write-Host "Nothing new to commit."
-}
-
-# ── Push ─────────────────────────────────────────────────────────────────────
-$currentBranch = git symbolic-ref --short HEAD 2>$null
-if (-not $currentBranch) { $currentBranch = $Branch }
-
-Write-Host "Pushing branch '$currentBranch' to origin..."
-git push -u origin $currentBranch
-
-Write-Host ""
-Write-Host "Done! Your vault is now synced to GitHub."
-if ($SyncAll) {
-    Write-Host "Mode: full vault"
-} else {
-    Write-Host "Mode: selected folders → $IncludeFolders"
-}
-Write-Host "Next: open Obsidian → Settings → Git → Automatic, set auto-sync interval to 30 min."
