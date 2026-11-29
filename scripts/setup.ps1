@@ -12,22 +12,24 @@ $ErrorActionPreference = 'Stop'
 $previousLocation = Get-Location
 $oldLocks = $env:GIT_OPTIONAL_LOCKS
 $env:GIT_OPTIONAL_LOCKS = '0'
-function Git([string[]]$Arguments) {
+function Invoke-Git([string[]]$Arguments) {
     # Windows PowerShell 5.1 represents native stderr as ErrorRecord even on exit 0.
     $ErrorActionPreference = 'Continue'
-    $result = @(& git @Arguments 2>&1)
+    $result = @(& $gitExe @Arguments 2>&1)
     if ($LASTEXITCODE -ne 0) { throw "git $($Arguments -join ' ') failed (exit $LASTEXITCODE): $($result -join "`n")" }
     return $result
 }
-function GitText([string[]]$Arguments) { return ((Git $Arguments) -join "`n") }
+function Get-GitText([string[]]$Arguments) { return ((Invoke-Git $Arguments) -join "`n") }
 function Has-Staged {
-    & git diff --cached --quiet
+    & $gitExe diff --cached --quiet
     if ($LASTEXITCODE -eq 0) { return $false }
     if ($LASTEXITCODE -eq 1) { return $true }
     throw 'Cannot inspect Git index'
 }
 try {
-    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'Git is required' }
+    $gitCommand = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue
+    if (-not $gitCommand) { throw 'Git for Windows is required' }
+    $gitExe = $gitCommand.Source
     if (-not (Test-Path -LiteralPath $VaultPath -PathType Container)) { throw 'Vault directory not found' }
     $VaultPath = (Resolve-Path -LiteralPath $VaultPath).ProviderPath.TrimEnd([IO.Path]::DirectorySeparatorChar)
     Set-Location -LiteralPath $VaultPath
@@ -35,20 +37,20 @@ try {
         $item = Get-Item -Force -LiteralPath '.gitignore'
         if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw '.gitignore must be an ordinary file' }
     }
-    if ($Branch) { $null = Git @('check-ref-format', '--branch', $Branch) }
+    if ($Branch) { $null = Invoke-Git @('check-ref-format', '--branch', $Branch) }
     $ErrorActionPreference = 'Continue'
-    $top = @(& git rev-parse --show-toplevel 2>$null)
+    $top = @(& $gitExe rev-parse --show-toplevel 2>$null)
     $exists = $LASTEXITCODE -eq 0
     $ErrorActionPreference = 'Stop' 
     if ($exists) {
         if ([IO.Path]::GetFullPath(($top -join '')) -ne $VaultPath) { throw 'Vault is inside a parent repository; select the actual Git root' }
-        $current = GitText @('symbolic-ref', '--quiet', '--short', 'HEAD')
+        $current = Get-GitText @('symbolic-ref', '--quiet', '--short', 'HEAD')
         if ($Branch -and $Branch -cne $current) { throw 'Explicit branch conflicts with current branch; no refs changed' }
         $Branch = $current
         if (Has-Staged) { throw 'Pre-staged changes found; commit or unstage them yourself' }
-        $remotes = @(Git @('remote'))
+        $remotes = @(Invoke-Git @('remote'))
         if ($remotes -contains 'origin') {
-            if ((GitText @('remote', 'get-url', '--all', 'origin')) -cne $RemoteUrl -or (GitText @('remote', 'get-url', '--push', '--all', 'origin')) -cne $RemoteUrl) { throw 'Existing origin differs from RemoteUrl; no remote changed' }
+            if ((Get-GitText @('remote', 'get-url', '--all', 'origin')) -cne $RemoteUrl -or (Get-GitText @('remote', 'get-url', '--push', '--all', 'origin')) -cne $RemoteUrl) { throw 'Existing origin differs from RemoteUrl; no remote changed' }
         }
     } else {
         if (Test-Path -LiteralPath '.git') { throw 'Invalid Git metadata in vault' }
@@ -81,17 +83,17 @@ try {
             if (-not $matched) { return $false }
         }
         if ($exists) {
-            & git check-ignore --no-index -q -- $Path
+            & $gitExe check-ignore --no-index -q -- $Path
             if ($LASTEXITCODE -eq 0) { return $false }
             if ($LASTEXITCODE -ne 1) { throw 'Cannot inspect ignore rules' }
         }
         return $true
     }
     if ($exists) {
-        $null = & git rev-parse --verify --quiet HEAD 2>$null
+        $null = & $gitExe rev-parse --verify --quiet HEAD 2>$null
         if ($LASTEXITCODE -eq 0) {
-            foreach ($commit in @(Git @('rev-list', 'HEAD'))) {
-                foreach ($path in ((GitText @('ls-tree', '-r', '--name-only', '-z', "$commit")) -split "`0")) {
+            foreach ($commit in @(Invoke-Git @('rev-list', 'HEAD'))) {
+                foreach ($path in ((Get-GitText @('ls-tree', '-r', '--name-only', '-z', "$commit")) -split "`0")) {
                     if ($path -and -not (Test-Allowed $path)) { throw "Reachable history contains excluded path: $path. Resolve scope/history manually; nothing changed" }
                 }
             }
@@ -126,19 +128,19 @@ try {
     Write-Host "Vault: $VaultPath`nBranch: $Branch`nRemote: $RemoteUrl"
     Write-Host "Mode: $(if ($syncAll) { 'full vault' } else { "selected: $IncludeFolders" })`nManaged .gitignore candidate:`n$candidate"
     if ($DryRun) { Write-Host '[dry-run] Preflight passed. No files, index, refs or remotes changed.'; return }
-    if (-not $exists) { $null = Git @('init', '-b', $Branch) }
+    if (-not $exists) { $null = Invoke-Git @('init', '-b', $Branch) }
     if (Has-Staged) { throw 'Index changed during preflight; no files staged by this run' }
-    if (@(Git @('remote')) -notcontains 'origin') { $null = Git @('remote', 'add', 'origin', $RemoteUrl) }
-    $gitDir = GitText @('rev-parse', '--absolute-git-dir')
+    if (@(Invoke-Git @('remote')) -notcontains 'origin') { $null = Invoke-Git @('remote', 'add', 'origin', $RemoteUrl) }
+    $gitDir = Get-GitText @('rev-parse', '--absolute-git-dir')
     if (Test-Path -LiteralPath '.gitignore') { Copy-Item -LiteralPath '.gitignore' -Destination (Join-Path $gitDir "obsidian-gitignore.backup.$([Guid]::NewGuid())") }
     [IO.File]::WriteAllText((Join-Path $VaultPath '.gitignore'), $candidate, [Text.UTF8Encoding]::new($false))
-    $null = Git @('add', '--', '.gitignore')
-    if ($syncAll) { $null = Git @('add', '-A', '--', '.') } else { foreach ($folder in $folders) { $null = Git @('add', '-A', '--', ":(literal)$folder") } }
-    foreach ($path in ((GitText @('diff', '--cached', '--name-only', '--no-renames', '-z')) -split "`0")) {
+    $null = Invoke-Git @('add', '--', '.gitignore')
+    if ($syncAll) { $null = Invoke-Git @('add', '-A', '--', '.') } else { foreach ($folder in $folders) { $null = Invoke-Git @('add', '-A', '--', ":(literal)$folder") } }
+    foreach ($path in ((Get-GitText @('diff', '--cached', '--name-only', '--no-renames', '-z')) -split "`0")) {
         if ($path -and -not (Test-Allowed $path)) { throw "Unexpected staged path: $path. No commit/push made; inspect the index manually" }
     }
-    if (Has-Staged) { $null = Git @('commit', '-m', $CommitMessage) } else { Write-Host 'Nothing new to commit.' }
-    try { $null = Git @('push', '-u', 'origin', $Branch) } catch { throw "Push failed. Local files and commit retained. Resolve the remote issue, then retry git push -u origin $Branch. $_" }
+    if (Has-Staged) { $null = Invoke-Git @('commit', '-m', $CommitMessage) } else { Write-Host 'Nothing new to commit.' }
+    try { $null = Invoke-Git @('push', '-u', 'origin', $Branch) } catch { throw "Push failed. Local files and commit retained. Resolve the remote issue, then retry git push -u origin $Branch. $_" }
     Write-Host 'Done! Vault scope pushed successfully.'
 } catch {
     Write-Error $_ -ErrorAction Continue
